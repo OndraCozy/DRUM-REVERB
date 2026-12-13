@@ -5,6 +5,8 @@
 #include <cmath>
 #include <vector>
 
+#include "RoomModel.h"
+
 namespace dr
 {
 
@@ -43,36 +45,37 @@ private:
     int w = 0;
 };
 
-// Drum reverb: pre-delay -> early reflections + 8-line FDN late tail,
-// with transient "duck" and a gate (Gated mode).
+// Drum room reverb.
+//   input -> filters -> pre-delay -> [ geometric early reflections (2 mics) + direct ]
+//                                  -> [ 8-line FDN late tail, level and RT60 from the room ]
+//   wet -> transient duck -> gate (Gated mode) -> mix
 class DrumReverb
 {
 public:
     static constexpr int N = 8;
-    static constexpr int NER = 6;
 
     struct Params
     {
-        int mode = 0;            // 0 Room, 1 Plate, 2 Gated
-        float decay = 1.4f;      // seconds (RT60)
-        float size = 1.0f;       // 0.5 .. 2
+        int mode = 0;              // 0 Room, 1 Plate, 2 Gated
+        float decayScale = 1.0f;   // multiplies the RT60 computed from the room
         float predelayMs = 12.0f;
-        float damping = 50.0f;   // 0..100 %
-        float lowCut = 100.0f;   // Hz
-        float highCut = 12000.0f; // Hz
-        float duck = 40.0f;      // 0..100 %
-        float gateMs = 250.0f;   // gate hold (Gated mode)
-        float mix = 25.0f;       // 0..100 %
+        float damping = 50.0f;     // 0..100 %
+        float lowCut = 100.0f;     // Hz
+        float highCut = 12000.0f;  // Hz
+        float duck = 40.0f;        // 0..100 %
+        float gateMs = 250.0f;     // gate hold (Gated mode)
+        float direct = 0.0f;       // 0..100 %, direct sound picked up by the mics
+        float mix = 25.0f;         // 0..100 %
+        RoomParams room;
     };
 
     void prepare (double sampleRate)
     {
         sr = sampleRate;
-        const int maxLine = (int) (sr * 0.45) + 8;
+        const int maxLine = (int) (sr * 0.6) + 8;
         for (auto& d : lines)
             d.prepare (maxLine);
-        pre.prepare ((int) (sr * 0.25) + 8);
-        er.prepare ((int) (sr * 0.25) + 8);
+        pre.prepare ((int) (sr * 0.8) + 8);
 
         auto c = [this] (double t) { return (float) (1.0 - std::exp (-1.0 / (t * sr))); };
         fastAtk = c (0.0003);
@@ -83,9 +86,13 @@ public:
         gateOpen = c (0.001);
         gateClose = c (0.02);
         mixSmooth = c (0.02);
+        fadeInc = (float) (1.0 / (0.04 * sr));
 
         reset();
+        roomValid = false;
         setParams (params);
+        bankOld = bankCur;
+        fade = 1.0f;
         dryG = dryT;
         wetG = wetT;
     }
@@ -95,7 +102,6 @@ public:
         for (auto& d : lines)
             d.reset();
         pre.reset();
-        er.reset();
         dampState.fill (0.0f);
         hpState = lp1 = lp2 = 0.0f;
         fastEnv = slowEnv = duckEnv = 0.0f;
@@ -110,12 +116,33 @@ public:
         mode = std::clamp (p.mode, 0, 2);
         const float fs = (float) sr;
 
+        // --- room (rebuilt only when geometry / mics change) ---
+        if (! roomValid || p.room != roomCached)
+        {
+            roomCached = p.room;
+            result = computeRoom (p.room);
+
+            bankOld = bankCur;
+            buildBank (result, bankCur);
+            fade = roomValid ? 0.0f : 1.0f;
+            roomValid = true;
+
+            fdnScale = std::clamp (std::cbrt (result.volume / 100.0f), 0.5f, 2.5f);
+            lateOnsetSamples = std::clamp ((int) (result.lateOnset * sr), 0, (int) (0.15 * sr));
+        }
+
+        decayT = std::clamp (result.rt60 * p.decayScale, 0.1f, 15.0f);
+
         for (int k = 0; k < N; ++k)
         {
-            len[(size_t) k] = std::max (2, (int) (baseMs[mode][k] * 0.001 * sr * p.size));
-            gain[(size_t) k] = std::pow (10.0f, -3.0f * (float) len[(size_t) k]
-                                                    / (std::max (0.05f, p.decay) * fs));
+            len[(size_t) k] = std::max (2, (int) (baseMs[mode][k] * 0.001 * sr * fdnScale));
+            gain[(size_t) k] = std::pow (10.0f, -3.0f * (float) len[(size_t) k] / (decayT * fs));
         }
+
+        const float lateNorm = 1.0f / rawLevel (mode, decayT);
+        for (int ch = 0; ch < 2; ++ch)
+            lateGain[(size_t) ch] = result.lateAmp[(size_t) ch] * lateNorm * lateScale[mode] * outTrim;
+        erGain = erScale[mode] * outTrim;
 
         const float dampFc = std::min (0.45f * fs,
                                        16000.0f * std::pow (1500.0f / 16000.0f, p.damping * 0.01f) * dampMul[mode]);
@@ -124,15 +151,10 @@ public:
         hpA = 1.0f - std::exp (-6.2831853f * std::max (10.0f, p.lowCut) / fs);
         lpA = 1.0f - std::exp (-6.2831853f * std::min (0.45f * fs, p.highCut) / fs);
 
-        preSamples = std::clamp ((int) (p.predelayMs * 0.001 * sr), 0, (int) (sr * 0.24));
-        for (int j = 0; j < NER; ++j)
-        {
-            erTapL[(size_t) j] = std::max (1, (int) (tapLms[j] * 0.001 * sr * p.size));
-            erTapR[(size_t) j] = std::max (1, (int) (tapRms[j] * 0.001 * sr * p.size));
-        }
-
+        preSamples = std::clamp ((int) (p.predelayMs * 0.001 * sr), 0, (int) (sr * 0.2));
         gateSamples = (int) (p.gateMs * 0.001 * sr);
         duckAmt = std::clamp (p.duck * 0.01f, 0.0f, 1.0f);
+        directAmt = std::clamp (p.direct * 0.01f, 0.0f, 1.0f);
 
         const float mm = std::clamp (p.mix * 0.01f, 0.0f, 1.0f);
         dryT = std::cos (mm * 1.5707963f);
@@ -173,20 +195,27 @@ public:
             lp2 += lpA * (lp1 - lp2);
             x = lp2;
 
-            // --- pre-delay ---
             pre.push (x);
-            const float p = pre.read (preSamples);
 
-            // --- early reflections ---
-            er.push (p);
-            float erOutL = 0.0f, erOutR = 0.0f;
-            for (int j = 0; j < NER; ++j)
+            // --- geometric early reflections + direct sound, mic A -> left, mic B -> right ---
+            float erL, erR;
+            if (fade < 1.0f)
             {
-                erOutL += tapGain[j] * er.read (erTapL[(size_t) j]);
-                erOutR += tapGain[j] * er.read (erTapR[(size_t) j]);
+                const float oL = sumBank (bankOld, 0), oR = sumBank (bankOld, 1);
+                const float nL = sumBank (bankCur, 0), nR = sumBank (bankCur, 1);
+                erL = oL + fade * (nL - oL);
+                erR = oR + fade * (nR - oR);
+                fade = std::min (1.0f, fade + fadeInc);
+            }
+            else
+            {
+                erL = sumBank (bankCur, 0);
+                erR = sumBank (bankCur, 1);
             }
 
             // --- late tail: 8-line FDN with Hadamard feedback matrix ---
+            const float pLate = pre.read (preSamples + lateOnsetSamples);
+
             float v[N];
             float lateL = 0.0f, lateR = 0.0f;
             for (int k = 0; k < N; ++k)
@@ -209,11 +238,11 @@ public:
                     }
 
             for (int k = 0; k < N; ++k)
-                lines[(size_t) k].push (v[k] * invSqrt8 + p * injSign[k] * 0.35f);
+                lines[(size_t) k].push (v[k] * invSqrt8 + pLate * injSign[k] * 0.35f);
 
             // --- wet assembly ---
-            float wl = erScale[mode] * 0.4f * erOutL + lateScale[mode] * 1.2f * lateL;
-            float wr = erScale[mode] * 0.4f * erOutR + lateScale[mode] * 1.2f * lateR;
+            float wl = erGain * erL + lateGain[0] * lateL;
+            float wr = erGain * erR + lateGain[1] * lateR;
 
             const float dg = (1.0f - duckAmt * duckEnv) * gateGain;
             wl *= dg;
@@ -232,33 +261,100 @@ public:
     }
 
     float getWetPeak() const { return wetPeak; }
+    float getDecaySeconds() const { return decayT; }
+    const RoomResult& getRoomResult() const { return result; }
 
 private:
+    struct Bank
+    {
+        std::array<int, 2> n { 0, 0 };
+        std::array<std::array<int, MAXT>, 2> d {};
+        std::array<std::array<float, MAXT>, 2> g {};
+        std::array<int, 2> dd { 0, 0 };
+        std::array<float, 2> dg { 0.0f, 0.0f };
+    };
+
+    void buildBank (const RoomResult& r, Bank& b) const
+    {
+        const int maxD = (int) (maxTapSeconds * sr);
+        for (size_t ch = 0; ch < 2; ++ch)
+        {
+            const auto& m = r.mic[ch];
+            b.n[ch] = m.n;
+            for (int j = 0; j < m.n; ++j)
+            {
+                b.d[ch][(size_t) j] = std::clamp ((int) (m.delay[(size_t) j] * sr), 0, maxD);
+                b.g[ch][(size_t) j] = m.gain[(size_t) j];
+            }
+            b.dd[ch] = std::clamp ((int) (m.directDelay * sr), 0, maxD);
+            b.dg[ch] = m.directGain;
+        }
+    }
+
+    inline float sumBank (const Bank& b, int ch) const
+    {
+        float s = 0.0f;
+        const int cnt = b.n[(size_t) ch];
+        const auto& dl = b.d[(size_t) ch];
+        const auto& gn = b.g[(size_t) ch];
+        for (int j = 0; j < cnt; ++j)
+            s += gn[(size_t) j] * pre.read (preSamples + dl[(size_t) j]);
+        s += directAmt * b.dg[(size_t) ch] * pre.read (preSamples + b.dd[(size_t) ch]);
+        return s;
+    }
+
     static constexpr float baseMs[3][N] = {
         { 29.7f, 37.1f, 41.1f, 43.7f, 53.3f, 59.9f, 67.7f, 71.9f }, // Room
         { 11.3f, 13.7f, 17.1f, 19.3f, 23.9f, 27.1f, 31.7f, 37.3f }, // Plate (dense)
         { 19.1f, 23.3f, 27.7f, 31.1f, 37.9f, 41.3f, 47.9f, 53.1f }  // Gated
     };
-    static constexpr float tapLms[NER] = { 7.1f, 13.3f, 19.7f, 29.3f, 37.1f, 47.9f };
-    static constexpr float tapRms[NER] = { 9.3f, 15.1f, 23.9f, 33.7f, 43.1f, 53.9f };
-    static constexpr float tapGain[NER] = { 0.80f, 0.65f, 0.55f, 0.45f, 0.35f, 0.28f };
-    static constexpr float erScale[3] = { 1.0f, 0.45f, 1.1f };
+    static constexpr float erScale[3] = { 1.0f, 0.3f, 1.0f };
     static constexpr float lateScale[3] = { 1.0f, 1.0f, 1.0f };
     static constexpr float dampMul[3] = { 1.0f, 1.5f, 0.9f };
     static constexpr float injSign[N] = { 1, -1, 1, 1, -1, 1, -1, -1 };
     static constexpr float outSignL[N] = { 1, 0, -1, 0, 1, 0, -1, 0 };
     static constexpr float outSignR[N] = { 0, 1, 0, -1, 0, -1, 0, 1 };
 
+    // Output level of the raw FDN (per unit gain, per unit input rms) measured with noise,
+    // used to make the late tail level independent of decay time. See tests in the project notes.
+    static float rawLevel (int m, float T)
+    {
+        static constexpr float grid[10] = { 0.1f, 0.18f, 0.324f, 0.583f, 1.05f, 1.89f, 3.401f, 6.122f, 11.02f, 15.0f };
+        static constexpr float tab[3][10] = {
+            { 0.365f, 0.366f, 0.372f, 0.392f, 0.428f, 0.481f, 0.548f, 0.628f, 0.720f, 0.777f },
+            { 0.435f, 0.450f, 0.478f, 0.527f, 0.595f, 0.683f, 0.784f, 0.906f, 1.055f, 1.133f },
+            { 0.351f, 0.355f, 0.368f, 0.394f, 0.433f, 0.489f, 0.561f, 0.647f, 0.744f, 0.809f }
+        };
+        T = std::clamp (T, grid[0], grid[9]);
+        int i = 0;
+        while (i < 8 && T >= grid[i + 1])
+            ++i;
+        const float f = std::log (T / grid[i]) / std::log (grid[i + 1] / grid[i]);
+        return tab[m][i] + f * (tab[m][i + 1] - tab[m][i]);
+    }
+
+    static constexpr float outTrim = 2.0f;
+
     double sr = 48000.0;
     Params params;
     int mode = 0;
 
+    RoomParams roomCached;
+    RoomResult result;
+    bool roomValid = false;
+    Bank bankCur, bankOld;
+    float fade = 1.0f, fadeInc = 0.001f;
+
     std::array<DelayLine, N> lines;
-    DelayLine pre, er;
+    DelayLine pre;
     std::array<int, N> len {};
     std::array<float, N> gain {};
     std::array<float, N> dampState {};
-    std::array<int, NER> erTapL {}, erTapR {};
+    float fdnScale = 1.0f;
+    float decayT = 1.0f;
+    int lateOnsetSamples = 0;
+    std::array<float, 2> lateGain { 0.0f, 0.0f };
+    float erGain = 1.0f;
 
     float dampA = 0.5f, hpA = 0.01f, lpA = 0.9f;
     float hpState = 0.0f, lp1 = 0.0f, lp2 = 0.0f;
@@ -268,7 +364,7 @@ private:
     float fastAtk = 0.1f, fastRel = 0.01f, slowAtk = 0.01f, slowRel = 0.001f, duckRel = 0.001f;
     float gateOpen = 0.1f, gateClose = 0.01f, gateGain = 0.0f;
     int gateCounter = 0, gateSamples = 0;
-    float duckAmt = 0.0f;
+    float duckAmt = 0.0f, directAmt = 0.0f;
 
     float dryG = 1.0f, wetG = 0.0f, dryT = 1.0f, wetT = 0.0f, mixSmooth = 0.001f;
     float wetPeak = 0.0f;
