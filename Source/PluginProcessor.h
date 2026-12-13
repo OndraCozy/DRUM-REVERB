@@ -21,7 +21,7 @@ public:
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 8.0; }
+    double getTailLengthSeconds() const override { return 15.0; }
 
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
@@ -33,6 +33,10 @@ public:
     void setStateInformation (const void* data, int sizeInBytes) override;
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+
+    // Room geometry, kit and microphone settings as currently set by the parameters.
+    // Safe to call from the audio thread and from the editor.
+    dr::RoomParams getRoomParams() const;
 
     juce::AudioProcessorValueTreeState apvts;
 
@@ -46,14 +50,29 @@ private:
 
     std::atomic<float>* pMode = nullptr;
     std::atomic<float>* pDecay = nullptr;
-    std::atomic<float>* pSize = nullptr;
     std::atomic<float>* pPredelay = nullptr;
     std::atomic<float>* pDamping = nullptr;
     std::atomic<float>* pLowCut = nullptr;
     std::atomic<float>* pHighCut = nullptr;
     std::atomic<float>* pDuck = nullptr;
     std::atomic<float>* pGate = nullptr;
+    std::atomic<float>* pDirect = nullptr;
     std::atomic<float>* pMix = nullptr;
+
+    std::atomic<float>* pRoomW = nullptr;
+    std::atomic<float>* pRoomD = nullptr;
+    std::atomic<float>* pRoomH = nullptr;
+    std::atomic<float>* pAbsorb = nullptr;
+    std::atomic<float>* pSrcX = nullptr;
+    std::atomic<float>* pSrcY = nullptr;
+    std::atomic<float>* pMicAx = nullptr;
+    std::atomic<float>* pMicAy = nullptr;
+    std::atomic<float>* pMicAang = nullptr;
+    std::atomic<float>* pMicBx = nullptr;
+    std::atomic<float>* pMicBy = nullptr;
+    std::atomic<float>* pMicBang = nullptr;
+    std::atomic<float>* pPatA = nullptr;
+    std::atomic<float>* pPatB = nullptr;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DrumRoomAudioProcessor)
 };

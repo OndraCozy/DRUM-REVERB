@@ -15,9 +15,10 @@ inline const juce::Colour panelEdge (0xff2a303c);
 inline const juce::Colour textDim (0xff8a93a3);
 inline const juce::Colour bgTop (0xff151920);
 inline const juce::Colour bgBottom (0xff0a0c10);
+inline const juce::Colour view (0xff0d0f14);
 } // namespace theme
 
-// Custom look for rotary knobs and mode buttons.
+// Custom look for rotary knobs, buttons and combo boxes.
 class DrumLook : public juce::LookAndFeel_V4
 {
 public:
@@ -43,11 +44,39 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
 };
 
-// Shows the shape of the reverb tail (pre-delay, early reflections, decay, gate) live.
-class TailView : public juce::Component
+// Top-down view of the room: drag the kit and both microphones, drag the round handle to aim a mic.
+class RoomView : public juce::Component
 {
 public:
-    explicit TailView (juce::AudioProcessorValueTreeState& state) : apvts (state) {}
+    explicit RoomView (DrumRoomAudioProcessor& p) : proc (p) {}
+
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+
+private:
+    struct Layout
+    {
+        juce::Rectangle<float> room;
+        float scale = 1.0f;  // pixels per metre
+    };
+
+    Layout computeLayout (const dr::RoomParams&) const;
+    juce::Point<float> toPix (const Layout&, float xm, float ym) const;
+    int hitTest (juce::Point<float>) const;
+    void setParam (const char* id, float value);
+    void endGestures();
+
+    DrumRoomAudioProcessor& proc;
+    int dragTarget = 0;  // 0 none, 1 kit, 2 mic A, 3 mic B, 4 aim A, 5 aim B
+};
+
+// Early reflections of both microphones (stems) and the late tail envelope, with live glow.
+class ReflectionView : public juce::Component
+{
+public:
+    explicit ReflectionView (DrumRoomAudioProcessor& p) : proc (p) {}
 
     void paint (juce::Graphics&) override;
     void setLive (float level)
@@ -57,7 +86,7 @@ public:
     }
 
 private:
-    juce::AudioProcessorValueTreeState& apvts;
+    DrumRoomAudioProcessor& proc;
     float live = 0.0f;
 };
 
@@ -74,13 +103,21 @@ public:
 private:
     void timerCallback() override;
     void updateModeButtons (int mode);
+    void applyPreset (int index);
 
     DrumRoomAudioProcessor& proc;
     DrumLook look;
-    TailView tail;
+    RoomView roomView;
+    ReflectionView reflView;
+
     std::array<juce::TextButton, 3> modeButtons;
-    std::array<std::unique_ptr<KnobComponent>, 9> knobs;
+    juce::ComboBox presetBox, patBoxA, patBoxB;
+    juce::Label patLabelA, patLabelB;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> patAttA, patAttB;
+
+    std::array<std::unique_ptr<KnobComponent>, 13> knobs;
     float liveLevel = 0.0f;
+    int captionY = 0;
 
     // Must be declared last: its callback touches the buttons and knobs above.
     juce::ParameterAttachment modeAttachment;
