@@ -37,7 +37,8 @@ target_sources(DrumRoom PRIVATE
     Source/PluginProcessor.h
     Source/PluginEditor.cpp
     Source/PluginEditor.h
-    Source/DSP/DrumReverb.h)
+    Source/DSP/DrumReverb.h
+    Source/DSP/RoomModel.h)
 
 target_compile_definitions(DrumRoom PUBLIC
     JUCE_WEB_BROWSER=0

@@ -1,34 +1,34 @@
-# DrumRoom (fáze 1)
+# DrumRoom
 
-Reverb pro bicí: režimy Room / Plate / Gated, pre-delay, early reflections, FDN ocas,
-transient duck, gate, low/high cut, damping, size, mix. Formáty: VST3 + AU (universal, Apple Silicon i Intel).
+Reverb pro bicí s modelem místnosti a dvěma mikrofony. Formáty: VST3 + AU (universal, Apple Silicon i Intel).
+
+## Co umí
+
+- **Místnost:** rozměry (šířka, hloubka, výška) a pohltivost stěn. Z nich se počítá doba dozvuku (Sabine + útlum vzduchu)
+  i hlasitost difuzního pole. Rychlý výběr přes presety (obývák, studio, kabinka, koupelna, garáž, hala, katedrála...).
+- **Kit a mikrofony:** v půdorysu přetahuj bicí (KIT) a mikrofony A a B, kroužkem otáčej směr mikrofonu.
+  Každý mikrofon má charakteristiku: Omni, Wide cardioid, Cardioid, Hypercardioid, Figure-8.
+- **Early reflections:** metoda zdrojových obrazů (až 4 odrazy, 3D, včetně podlahy a stropu),
+  každý odraz s vlastním zpožděním, útlumem podle vzdálenosti, stěn a charakteristiky mikrofonu.
+  Mikrofon A jde do levého kanálu, mikrofon B do pravého.
+- **Pozdní ocas:** 8řádková FDN, délka a hlasitost odvozená z místnosti. Knoflík DECAY ji násobí.
+- **Pro bicí:** Duck (reverb se při úderu stáhne), Gate (režim Gated), Pre-delay, Low/High cut, Damping,
+  Direct (přímý zvuk zachycený mikrofony, tedy efekt vzdálenosti mikrofonu), Mix.
+- **Vizualizace:** půdorys s paprsky prvních odrazů a tvary charakteristik, zobrazení early reflections obou mikrofonů
+  (v dB), obálka ocasu s živým rozsvěcením podle signálu.
+
+Režimy: **Room** (plný model), **Plate** (hustší ocas, útlum odrazů), **Gated** (gate uřízne ocas po čase GATE).
 
 ## Sestavení bez instalace čehokoli (GitHub Actions)
 
-1. Na github.com si vytvoř nový (klidně privátní) repozitář.
-2. Nahraj do něj **celý obsah této složky včetně skryté složky `.github`**
-   (ve Finderu zobrazíš skryté soubory zkratkou Cmd+Shift+.).
-3. Otevři záložku **Actions**, počkej na doběhnutí workflow "Build macOS" (cca 10 minut)
-   a z posledního běhu stáhni artefakt **DrumRoom-macOS**.
-4. Rozbal ho. Dostaneš `DrumRoom-vst3.zip` a `DrumRoom-au.zip`.
+1. Nahraj všechny soubory do repozitáře na GitHubu (včetně `Source/DSP/RoomModel.h`).
+2. Záložka **Actions** → běh **Build macOS** → dole v sekci **Artifacts** stáhni **DrumRoom-macOS**.
+3. Rozbal `DrumRoom-vst3.zip` a `DrumRoom.vst3` dej do `~/Library/Audio/Plug-Ins/VST3/`.
+4. Odstraň karanténu:
+   `xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/DrumRoom.vst3`
+5. Ve Studiu One Reset Blacklist a nový scan.
 
-## Instalace na Macu
-
-Rozbal zipy a zkopíruj:
-
-- `DrumRoom.vst3` do `~/Library/Audio/Plug-Ins/VST3/`
-- `DrumRoom.component` do `~/Library/Audio/Plug-Ins/Components/`
-
-Plugin není podepsaný vývojářským certifikátem Apple, takže macOS ho může blokovat.
-V Terminálu odstraň karanténu:
-
-```
-xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/DrumRoom.vst3
-xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/DrumRoom.component
-```
-
-Ve Studiu One pak: Studio One > Options > Locations > VST Plug-ins > Reset Blacklist, a znovu proskenuj pluginy.
-Plugin najdeš v Effects.
+Staré projekty s fází 1 si parametry nepřevezmou, vlož plugin do projektu znovu.
 
 ## Lokální sestavení (volitelné)
 
@@ -36,8 +36,3 @@ Plugin najdeš v Effects.
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
 ```
-
-## Poznámky
-
-- Úrovně a zvuk jsou nastavené podle testu DSP; ladění po sluchu je očekávané.
-- Změna parametrů Size a Mode mění délky zpoždění skokově, může to lehce lupnout (opraví se v další fázi).
