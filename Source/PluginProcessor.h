@@ -43,6 +43,10 @@ public:
     // Peak of the wet signal in the last block (read by the editor for live display).
     std::atomic<float> wetLevel { 0.0f };
 
+    // Meters for the editor: output peak (linear) and bus compressor gain reduction (dB).
+    std::atomic<float> outLevel { 0.0f };
+    std::atomic<float> grDb { 0.0f };
+
 private:
     dr::DrumReverb::Params readParams() const;
 
@@ -58,6 +62,17 @@ private:
     std::atomic<float>* pGate = nullptr;
     std::atomic<float>* pDirect = nullptr;
     std::atomic<float>* pMix = nullptr;
+    std::atomic<float>* pOutGain = nullptr;
+
+    std::atomic<float>* pCompOn = nullptr;
+    std::atomic<float>* pCompThresh = nullptr;
+    std::atomic<float>* pCompRatio = nullptr;
+    std::atomic<float>* pCompAttack = nullptr;
+    std::atomic<float>* pCompRelease = nullptr;
+    std::atomic<float>* pCompMakeup = nullptr;
+    std::atomic<float>* pCompMix = nullptr;
+    std::atomic<float>* pCompHpf = nullptr;
+    std::atomic<float>* pCompToRoom = nullptr;
 
     std::atomic<float>* pRoomW = nullptr;
     std::atomic<float>* pRoomD = nullptr;

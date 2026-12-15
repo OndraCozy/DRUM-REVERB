@@ -19,6 +19,17 @@ DrumRoomAudioProcessor::DrumRoomAudioProcessor()
     pGate = apvts.getRawParameterValue ("gate");
     pDirect = apvts.getRawParameterValue ("direct");
     pMix = apvts.getRawParameterValue ("mix");
+    pOutGain = apvts.getRawParameterValue ("outGain");
+
+    pCompOn = apvts.getRawParameterValue ("compOn");
+    pCompThresh = apvts.getRawParameterValue ("compThresh");
+    pCompRatio = apvts.getRawParameterValue ("compRatio");
+    pCompAttack = apvts.getRawParameterValue ("compAttack");
+    pCompRelease = apvts.getRawParameterValue ("compRelease");
+    pCompMakeup = apvts.getRawParameterValue ("compMakeup");
+    pCompMix = apvts.getRawParameterValue ("compMix");
+    pCompHpf = apvts.getRawParameterValue ("compHpf");
+    pCompToRoom = apvts.getRawParameterValue ("compToRoom");
 
     pRoomW = apvts.getRawParameterValue ("roomW");
     pRoomD = apvts.getRawParameterValue ("roomD");
@@ -77,6 +88,23 @@ juce::AudioProcessorValueTreeState::ParameterLayout DrumRoomAudioProcessor::crea
     layout.add (std::make_unique<F> (ID { "gate", 1 }, "Gate", R (50.0f, 1000.0f, 1.0f, 0.5f), 250.0f));
     layout.add (std::make_unique<F> (ID { "direct", 1 }, "Direct", R (0.0f, 100.0f, 0.1f), 0.0f));
     layout.add (std::make_unique<F> (ID { "mix", 1 }, "Mix", R (0.0f, 100.0f, 0.1f), 25.0f));
+    layout.add (std::make_unique<F> (ID { "outGain", 1 }, "Output", R (-24.0f, 12.0f, 0.1f), 0.0f));
+
+    // bus compressor (acts on the direct signal, the room hears the raw kit unless "Comp to Room" is on)
+    layout.add (std::make_unique<juce::AudioParameterBool> (ID { "compOn", 1 }, "Comp On", false));
+    layout.add (std::make_unique<F> (ID { "compThresh", 1 }, "Comp Threshold", R (-40.0f, 0.0f, 0.1f), -14.0f));
+    layout.add (std::make_unique<juce::AudioParameterChoice> (
+        ID { "compRatio", 1 }, "Comp Ratio", juce::StringArray { "1.5:1", "2:1", "4:1", "10:1" }, 2));
+    layout.add (std::make_unique<juce::AudioParameterChoice> (
+        ID { "compAttack", 1 }, "Comp Attack",
+        juce::StringArray { "0.1 ms", "0.3 ms", "1 ms", "3 ms", "10 ms", "30 ms" }, 3));
+    layout.add (std::make_unique<juce::AudioParameterChoice> (
+        ID { "compRelease", 1 }, "Comp Release",
+        juce::StringArray { "0.1 s", "0.3 s", "0.6 s", "1.2 s", "Auto" }, 1));
+    layout.add (std::make_unique<F> (ID { "compMakeup", 1 }, "Comp Makeup", R (0.0f, 24.0f, 0.1f), 0.0f));
+    layout.add (std::make_unique<F> (ID { "compMix", 1 }, "Comp Mix", R (0.0f, 100.0f, 0.1f), 100.0f));
+    layout.add (std::make_unique<F> (ID { "compHpf", 1 }, "Comp SC HPF", R (20.0f, 300.0f, 1.0f, 0.5f), 60.0f));
+    layout.add (std::make_unique<juce::AudioParameterBool> (ID { "compToRoom", 1 }, "Comp To Room", false));
 
     return layout;
 }
@@ -114,6 +142,18 @@ dr::DrumReverb::Params DrumRoomAudioProcessor::readParams() const
     p.gateMs = pGate->load();
     p.direct = pDirect->load();
     p.mix = pMix->load();
+    p.outGainDb = pOutGain->load();
+    p.compToRoom = pCompToRoom->load() > 0.5f;
+
+    p.comp.on = pCompOn->load() > 0.5f;
+    p.comp.thresholdDb = pCompThresh->load();
+    p.comp.ratioIdx = (int) std::lround (pCompRatio->load());
+    p.comp.attackIdx = (int) std::lround (pCompAttack->load());
+    p.comp.releaseIdx = (int) std::lround (pCompRelease->load());
+    p.comp.makeupDb = pCompMakeup->load();
+    p.comp.mix = pCompMix->load();
+    p.comp.scHpfHz = pCompHpf->load();
+
     p.room = getRoomParams();
     return p;
 }
@@ -144,6 +184,8 @@ void DrumRoomAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
     reverb.setParams (readParams());
     reverb.process (buffer.getWritePointer (0), buffer.getWritePointer (1), numSamples);
     wetLevel.store (reverb.getWetPeak());
+    outLevel.store (reverb.getOutPeak());
+    grDb.store (reverb.getGainReductionDb());
 }
 
 juce::AudioProcessorEditor* DrumRoomAudioProcessor::createEditor()

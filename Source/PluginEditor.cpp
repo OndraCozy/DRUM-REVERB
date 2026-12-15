@@ -5,10 +5,6 @@
 
 namespace
 {
-constexpr float kPi = 3.14159265f;
-
-inline float clampFrac (float f) { return std::clamp (f, 0.02f, 0.98f); }
-
 struct RoomPreset
 {
     const char* name;
@@ -88,6 +84,49 @@ void DrumLook::drawRotarySlider (juce::Graphics& g, int x, int y, int width, int
     g.fillPath (pointer, juce::AffineTransform::rotation (angle).translated (centre.x, centre.y));
 }
 
+void DrumLook::drawLinearSlider (juce::Graphics& g, int x, int y, int width, int height,
+                                 float sliderPos, float minSliderPos, float maxSliderPos,
+                                 juce::Slider::SliderStyle style, juce::Slider& s)
+{
+    if (style != juce::Slider::LinearVertical)
+    {
+        juce::LookAndFeel_V4::drawLinearSlider (g, x, y, width, height, sliderPos, minSliderPos, maxSliderPos,
+                                                style, s);
+        return;
+    }
+
+    const bool on = s.isEnabled();
+    const float cx = (float) x + (float) width * 0.5f;
+    const float top = std::min (minSliderPos, maxSliderPos);
+    const float bottom = std::max (minSliderPos, maxSliderPos);
+
+    // groove, filled part and scale ticks
+    g.setColour (juce::Colour (0xff0d0f14));
+    g.fillRoundedRectangle (cx - 4.0f, top, 8.0f, bottom - top, 4.0f);
+    g.setColour (theme::panelEdge);
+    g.drawRoundedRectangle (cx - 4.0f, top, 8.0f, bottom - top, 4.0f, 1.0f);
+    g.setColour (on ? theme::accent.withAlpha (0.9f) : theme::textDim.withAlpha (0.5f));
+    g.fillRoundedRectangle (cx - 2.5f, sliderPos, 5.0f, std::max (0.0f, bottom - sliderPos), 2.5f);
+
+    g.setColour (juce::Colours::white.withAlpha (0.18f));
+    for (int i = 0; i <= 10; ++i)
+    {
+        const float ty = top + (bottom - top) * (float) i / 10.0f;
+        g.drawLine (cx - 15.0f, ty, cx - 9.0f, ty, 1.0f);
+        g.drawLine (cx + 9.0f, ty, cx + 15.0f, ty, 1.0f);
+    }
+
+    // cap
+    const juce::Rectangle<float> cap (cx - 15.0f, sliderPos - 9.0f, 30.0f, 18.0f);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff3a4150), cap.getX(), cap.getY(),
+                                             juce::Colour (0xff1c2028), cap.getX(), cap.getBottom(), false));
+    g.fillRoundedRectangle (cap, 3.0f);
+    g.setColour (theme::panelEdge.brighter (0.3f));
+    g.drawRoundedRectangle (cap, 3.0f, 1.0f);
+    g.setColour (theme::accent);
+    g.drawLine (cap.getX() + 4.0f, cap.getCentreY(), cap.getRight() - 4.0f, cap.getCentreY(), 2.0f);
+}
+
 //==============================================================================
 KnobComponent::KnobComponent (juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId,
                               const juce::String& title, const juce::String& suffix, int decimals)
@@ -95,7 +134,7 @@ KnobComponent::KnobComponent (juce::AudioProcessorValueTreeState& apvts, const j
     slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
     slider.setRotaryParameters (juce::MathConstants<float>::pi * 1.25f,
                                 juce::MathConstants<float>::pi * 2.75f, true);
-    slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 76, 18);
+    slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 70, 18);
     slider.setTextValueSuffix (suffix);
     slider.setNumDecimalPlacesToDisplay (decimals);
 
@@ -120,259 +159,73 @@ void KnobComponent::resized()
 }
 
 //==============================================================================
-RoomView::Layout RoomView::computeLayout (const dr::RoomParams& rp) const
+FaderComponent::FaderComponent (juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId,
+                                const juce::String& title, const juce::String& suffix, int decimals)
 {
-    Layout l;
-    auto area = getLocalBounds().toFloat().reduced (20.0f, 34.0f);
-    l.scale = std::min (area.getWidth() / std::max (1.0f, rp.W), area.getHeight() / std::max (1.0f, rp.D));
-    const float w = rp.W * l.scale, h = rp.D * l.scale;
-    l.room = juce::Rectangle<float> (area.getCentreX() - w * 0.5f, area.getCentreY() - h * 0.5f, w, h);
-    return l;
+    slider.setSliderStyle (juce::Slider::LinearVertical);
+    slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 58, 18);
+    slider.setTextValueSuffix (suffix);
+    slider.setNumDecimalPlacesToDisplay (decimals);
+
+    if (auto* param = apvts.getParameter (paramId))
+        slider.setDoubleClickReturnValue (true, param->convertFrom0to1 (param->getDefaultValue()));
+
+    label.setText (title, juce::dontSendNotification);
+    label.setJustificationType (juce::Justification::centred);
+    label.setColour (juce::Label::textColourId, theme::textDim);
+
+    addAndMakeVisible (slider);
+    addAndMakeVisible (label);
+
+    attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId, slider);
 }
 
-juce::Point<float> RoomView::toPix (const Layout& l, float xm, float ym) const
+void FaderComponent::resized()
 {
-    return { l.room.getX() + xm * l.scale, l.room.getY() + ym * l.scale };
+    auto b = getLocalBounds();
+    label.setBounds (b.removeFromTop (20));
+    slider.setBounds (b);
 }
 
-void RoomView::paint (juce::Graphics& g)
+//==============================================================================
+void MeterBar::paint (juce::Graphics& g)
 {
-    auto b = getLocalBounds().toFloat();
+    const auto b = getLocalBounds().toFloat();
     g.setColour (theme::view);
-    g.fillRoundedRectangle (b, 10.0f);
+    g.fillRoundedRectangle (b, 4.0f);
     g.setColour (theme::panelEdge);
-    g.drawRoundedRectangle (b.reduced (0.5f), 10.0f, 1.0f);
+    g.drawRoundedRectangle (b.reduced (0.5f), 4.0f, 1.0f);
+    const auto inner = b.reduced (3.0f);
 
-    const auto rp = proc.getRoomParams();
-    const auto lay = computeLayout (rp);
-    const auto res = dr::computeRoom (rp);
-    const float W = rp.W, D = rp.D;
+    if (kind == Kind::gainReduction)
+    {
+        const float f = std::clamp (value / 20.0f, 0.0f, 1.0f);
+        g.setColour (theme::orange);
+        g.fillRoundedRectangle (inner.withWidth (inner.getWidth() * f), 2.0f);
 
-    // floor + grid
-    g.setColour (juce::Colour (0xff12151b));
-    g.fillRect (lay.room);
-
-    float step = 10.0f;
-    for (float s : { 0.5f, 1.0f, 2.0f, 5.0f, 10.0f })
-        if (s * lay.scale >= 26.0f)
+        g.setColour (juce::Colours::white.withAlpha (0.22f));
+        for (int i = 1; i < 5; ++i)
         {
-            step = s;
-            break;
+            const float tx = inner.getX() + inner.getWidth() * (float) i / 5.0f;
+            g.drawLine (tx, inner.getY(), tx, inner.getBottom(), 1.0f);
         }
-    g.setColour (juce::Colour (0xff1c2029));
-    for (float x = step; x < W; x += step)
-        g.drawLine (toPix (lay, x, 0.0f).x, lay.room.getY(), toPix (lay, x, 0.0f).x, lay.room.getBottom(), 1.0f);
-    for (float y = step; y < D; y += step)
-        g.drawLine (lay.room.getX(), toPix (lay, 0.0f, y).y, lay.room.getRight(), toPix (lay, 0.0f, y).y, 1.0f);
 
-    // walls
-    g.setColour (theme::accent.withAlpha (0.45f));
-    g.drawRect (lay.room, 3.0f);
-
-    const float sx = clampFrac (rp.srcX) * W;
-    const float sy = clampFrac (rp.srcY) * D;
-
-    // direct path and first-order wall reflections (plan view) for each mic
-    for (size_t m = 0; m < 2; ++m)
-    {
-        const juce::Colour c = (m == 0) ? theme::accent : theme::orange;
-        const float mx = clampFrac (rp.micX[m]) * W;
-        const float my = clampFrac (rp.micY[m]) * D;
-
-        g.setColour (c.withAlpha (0.35f));
-        g.drawLine (juce::Line<float> (toPix (lay, sx, sy), toPix (lay, mx, my)), 1.0f);
-
-        const float imgX[4] = { -sx, 2.0f * W - sx, sx, sx };
-        const float imgY[4] = { sy, sy, -sy, 2.0f * D - sy };
-        for (int w = 0; w < 4; ++w)
-        {
-            float hx = 0.0f, hy = 0.0f;
-            if (w < 2)
-            {
-                const float wallX = (w == 0) ? 0.0f : W;
-                const float den = mx - imgX[w];
-                if (std::abs (den) < 1.0e-4f)
-                    continue;
-                const float t = (wallX - imgX[w]) / den;
-                hx = wallX;
-                hy = imgY[w] + t * (my - imgY[w]);
-            }
-            else
-            {
-                const float wallY = (w == 2) ? 0.0f : D;
-                const float den = my - imgY[w];
-                if (std::abs (den) < 1.0e-4f)
-                    continue;
-                const float t = (wallY - imgY[w]) / den;
-                hy = wallY;
-                hx = imgX[w] + t * (mx - imgX[w]);
-            }
-            g.setColour (c.withAlpha (0.2f));
-            g.drawLine (juce::Line<float> (toPix (lay, sx, sy), toPix (lay, hx, hy)), 1.0f);
-            g.drawLine (juce::Line<float> (toPix (lay, hx, hy), toPix (lay, mx, my)), 1.0f);
-        }
+        g.setColour (juce::Colours::white.withAlpha (0.85f));
+        g.setFont (11.0f);
+        g.drawText ("GR " + juce::String (value, 1) + " dB", b.reduced (8.0f, 0.0f),
+                    juce::Justification::centredLeft, false);
     }
-
-    // microphones: polar pattern, capsule, aim handle
-    for (size_t m = 0; m < 2; ++m)
+    else
     {
-        const juce::Colour c = (m == 0) ? theme::accent : theme::orange;
-        const auto mp = toPix (lay, clampFrac (rp.micX[m]) * W, clampFrac (rp.micY[m]) * D);
-        const float phi = rp.micAng[m] * (kPi / 180.0f);
-        const juce::Point<float> axis (std::sin (phi), -std::cos (phi));
-        const juce::Point<float> perp (std::cos (phi), std::sin (phi));
-        const float pa = dr::patternA (rp.pat[m]);
-
-        juce::Path polar;
-        for (int i = 0; i <= 72; ++i)
-        {
-            const float th = 2.0f * kPi * (float) i / 72.0f;
-            const float r = std::abs (pa + (1.0f - pa) * std::cos (th)) * 30.0f;
-            const juce::Point<float> pt = mp + axis * (r * std::cos (th)) + perp * (r * std::sin (th));
-            if (i == 0)
-                polar.startNewSubPath (pt);
-            else
-                polar.lineTo (pt);
-        }
-        polar.closeSubPath();
-        g.setColour (c.withAlpha (0.16f));
-        g.fillPath (polar);
-        g.setColour (c.withAlpha (0.85f));
-        g.strokePath (polar, juce::PathStrokeType (1.5f));
-
-        const juce::Point<float> handle = mp + axis * 40.0f;
-        g.setColour (c.withAlpha (0.5f));
-        g.drawLine (juce::Line<float> (mp, handle), 1.0f);
-        g.setColour (c);
-        g.drawEllipse (handle.x - 5.0f, handle.y - 5.0f, 10.0f, 10.0f, 1.5f);
-
-        g.fillEllipse (mp.x - 6.0f, mp.y - 6.0f, 12.0f, 12.0f);
-        g.setColour (juce::Colour (0xff0a0c10));
-        g.setFont (10.0f);
-        g.drawText (m == 0 ? "A" : "B", juce::Rectangle<float> (mp.x - 6.0f, mp.y - 6.0f, 12.0f, 12.0f),
-                    juce::Justification::centred, false);
+        const float db = 20.0f * std::log10 (std::max (value, 1.0e-4f));
+        const float f = std::clamp ((db + 60.0f) / 66.0f, 0.0f, 1.0f);
+        const auto bar = inner.withTrimmedTop (inner.getHeight() * (1.0f - f));
+        juce::ColourGradient grad (juce::Colour (0xffff4d4d), inner.getX(), inner.getY(),
+                                   theme::accent, inner.getX(), inner.getBottom(), false);
+        grad.addColour (0.18, theme::orange);
+        g.setGradientFill (grad);
+        g.fillRoundedRectangle (bar, 2.0f);
     }
-
-    // drum kit
-    const auto kp = toPix (lay, sx, sy);
-    g.setColour (juce::Colours::white.withAlpha (0.15f));
-    g.fillEllipse (kp.x - 13.0f, kp.y - 13.0f, 26.0f, 26.0f);
-    g.setColour (juce::Colours::white.withAlpha (0.9f));
-    g.drawEllipse (kp.x - 13.0f, kp.y - 13.0f, 26.0f, 26.0f, 1.5f);
-    g.fillEllipse (kp.x - 4.0f, kp.y - 4.0f, 8.0f, 8.0f);
-    g.setFont (10.0f);
-    g.drawText ("KIT", juce::Rectangle<float> (kp.x - 20.0f, kp.y + 14.0f, 40.0f, 12.0f),
-                juce::Justification::centred, false);
-
-    // info
-    g.setColour (theme::textDim);
-    g.setFont (12.0f);
-    g.drawText (juce::String (W, 1) + " x " + juce::String (D, 1) + " x " + juce::String (rp.H, 1)
-                    + " m    V " + juce::String ((int) std::lround (res.volume)) + " m3    RT60 "
-                    + juce::String (res.rt60, 2) + " s",
-                juce::Rectangle<float> (b.getX() + 14.0f, b.getY() + 8.0f, b.getWidth() - 28.0f, 18.0f),
-                juce::Justification::centredLeft, false);
-    g.setFont (11.0f);
-    g.drawText ("drag the kit and microphones, drag the ring to aim a mic",
-                juce::Rectangle<float> (b.getX() + 14.0f, b.getBottom() - 24.0f, b.getWidth() - 28.0f, 16.0f),
-                juce::Justification::centredLeft, false);
-}
-
-int RoomView::hitTest (juce::Point<float> p) const
-{
-    const auto rp = proc.getRoomParams();
-    const auto lay = computeLayout (rp);
-    auto P = [&] (float fx, float fy) { return toPix (lay, clampFrac (fx) * rp.W, clampFrac (fy) * rp.D); };
-
-    for (size_t m = 0; m < 2; ++m)
-    {
-        const auto mp = P (rp.micX[m], rp.micY[m]);
-        const float phi = rp.micAng[m] * (kPi / 180.0f);
-        const juce::Point<float> handle = mp + juce::Point<float> (std::sin (phi), -std::cos (phi)) * 40.0f;
-        if (p.getDistanceFrom (handle) < 10.0f)
-            return 4 + (int) m;
-    }
-    for (size_t m = 0; m < 2; ++m)
-        if (p.getDistanceFrom (P (rp.micX[m], rp.micY[m])) < 13.0f)
-            return 2 + (int) m;
-    if (p.getDistanceFrom (P (rp.srcX, rp.srcY)) < 15.0f)
-        return 1;
-    return 0;
-}
-
-void RoomView::setParam (const char* id, float value)
-{
-    if (auto* p = proc.apvts.getParameter (id))
-        p->setValueNotifyingHost (p->convertTo0to1 (value));
-}
-
-namespace
-{
-template <typename Fn>
-void forTargetParams (int target, Fn fn)
-{
-    switch (target)
-    {
-        case 1: fn ("srcX"); fn ("srcY"); break;
-        case 2: fn ("micAx"); fn ("micAy"); break;
-        case 3: fn ("micBx"); fn ("micBy"); break;
-        case 4: fn ("micAang"); break;
-        case 5: fn ("micBang"); break;
-        default: break;
-    }
-}
-} // namespace
-
-void RoomView::mouseDown (const juce::MouseEvent& e)
-{
-    dragTarget = hitTest (e.position);
-    forTargetParams (dragTarget, [this] (const char* id) {
-        if (auto* p = proc.apvts.getParameter (id))
-            p->beginChangeGesture();
-    });
-}
-
-void RoomView::mouseDrag (const juce::MouseEvent& e)
-{
-    if (dragTarget == 0)
-        return;
-
-    const auto rp = proc.getRoomParams();
-    const auto lay = computeLayout (rp);
-    const float fx = clampFrac ((e.position.x - lay.room.getX()) / (rp.W * lay.scale));
-    const float fy = clampFrac ((e.position.y - lay.room.getY()) / (rp.D * lay.scale));
-
-    switch (dragTarget)
-    {
-        case 1: setParam ("srcX", fx); setParam ("srcY", fy); break;
-        case 2: setParam ("micAx", fx); setParam ("micAy", fy); break;
-        case 3: setParam ("micBx", fx); setParam ("micBy", fy); break;
-        case 4:
-        case 5:
-        {
-            const size_t m = (size_t) (dragTarget - 4);
-            const auto mp = toPix (lay, clampFrac (rp.micX[m]) * rp.W, clampFrac (rp.micY[m]) * rp.D);
-            const juce::Point<float> d = e.position - mp;
-            if (d.getDistanceFromOrigin() > 4.0f)
-                setParam (m == 0 ? "micAang" : "micBang", std::atan2 (d.x, -d.y) * (180.0f / kPi));
-            break;
-        }
-        default: break;
-    }
-}
-
-void RoomView::mouseUp (const juce::MouseEvent&)
-{
-    endGestures();
-}
-
-void RoomView::endGestures()
-{
-    forTargetParams (dragTarget, [this] (const char* id) {
-        if (auto* p = proc.apvts.getParameter (id))
-            p->endChangeGesture();
-    });
-    dragTarget = 0;
 }
 
 //==============================================================================
@@ -533,13 +386,13 @@ void ReflectionView::paint (juce::Graphics& g)
 DrumRoomAudioProcessorEditor::DrumRoomAudioProcessorEditor (DrumRoomAudioProcessor& p)
     : AudioProcessorEditor (&p),
       proc (p),
-      roomView (p),
+      room3d (p),
       reflView (p),
       modeAttachment (*p.apvts.getParameter ("mode"),
                       [this] (float v) { updateModeButtons ((int) std::lround (v)); })
 {
     setLookAndFeel (&look);
-    addAndMakeVisible (roomView);
+    addAndMakeVisible (room3d);
     addAndMakeVisible (reflView);
 
     static const char* modeNames[3] = { "ROOM", "PLATE", "GATED" };
@@ -556,6 +409,7 @@ DrumRoomAudioProcessorEditor::DrumRoomAudioProcessorEditor (DrumRoomAudioProcess
     presetBox.onChange = [this] { applyPreset (presetBox.getSelectedId() - 1); };
     addAndMakeVisible (presetBox);
 
+    // microphone patterns
     const juce::StringArray patterns { "Omni", "Wide cardioid", "Cardioid", "Hypercardioid", "Figure-8" };
     patBoxA.addItemList (patterns, 1);
     patBoxB.addItemList (patterns, 1);
@@ -571,6 +425,36 @@ DrumRoomAudioProcessorEditor::DrumRoomAudioProcessorEditor (DrumRoomAudioProcess
     addAndMakeVisible (patLabelA);
     addAndMakeVisible (patLabelB);
 
+    // bus compressor
+    compOnButton.setClickingTogglesState (true);
+    compRoomButton.setClickingTogglesState (true);
+    compOnButton.setColour (juce::TextButton::buttonOnColourId, theme::orange);
+    addAndMakeVisible (compOnButton);
+    addAndMakeVisible (compRoomButton);
+    compOnAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "compOn", compOnButton);
+    compRoomAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "compToRoom", compRoomButton);
+
+    ratioBox.addItemList (juce::StringArray { "1.5:1", "2:1", "4:1", "10:1" }, 1);
+    attackBox.addItemList (juce::StringArray { "0.1 ms", "0.3 ms", "1 ms", "3 ms", "10 ms", "30 ms" }, 1);
+    releaseBox.addItemList (juce::StringArray { "0.1 s", "0.3 s", "0.6 s", "1.2 s", "Auto" }, 1);
+    addAndMakeVisible (ratioBox);
+    addAndMakeVisible (attackBox);
+    addAndMakeVisible (releaseBox);
+    ratioAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (p.apvts, "compRatio", ratioBox);
+    attackAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (p.apvts, "compAttack", attackBox);
+    releaseAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (p.apvts, "compRelease", releaseBox);
+
+    for (auto* l : { &ratioLabel, &attackLabel, &releaseLabel })
+    {
+        l->setColour (juce::Label::textColourId, theme::textDim);
+        l->setJustificationType (juce::Justification::centredLeft);
+        addAndMakeVisible (*l);
+    }
+    ratioLabel.setText ("RATIO", juce::dontSendNotification);
+    attackLabel.setText ("ATTACK", juce::dontSendNotification);
+    releaseLabel.setText ("RELEASE", juce::dontSendNotification);
+    addAndMakeVisible (grMeter);
+
     struct Def
     {
         const char* id;
@@ -578,7 +462,7 @@ DrumRoomAudioProcessorEditor::DrumRoomAudioProcessorEditor (DrumRoomAudioProcess
         const char* suffix;
         int decimals;
     };
-    static const Def defs[13] = {
+    static const Def knobDefs[15] = {
         { "roomW", "WIDTH", " m", 1 },
         { "roomD", "DEPTH", " m", 1 },
         { "roomH", "HEIGHT", " m", 1 },
@@ -586,23 +470,39 @@ DrumRoomAudioProcessorEditor::DrumRoomAudioProcessorEditor (DrumRoomAudioProcess
         { "predelay", "PRE-DELAY", " ms", 1 },
         { "decay", "DECAY", " x", 2 },
         { "damping", "DAMPING", " %", 0 },
+        { "duck", "DUCK", " %", 0 },
         { "lowcut", "LOW CUT", " Hz", 0 },
         { "highcut", "HIGH CUT", " Hz", 0 },
-        { "duck", "DUCK", " %", 0 },
         { "gate", "GATE", " ms", 0 },
-        { "direct", "DIRECT", " %", 0 },
-        { "mix", "MIX", " %", 0 },
+        { "compThresh", "THRESH", " dB", 1 },
+        { "compMakeup", "MAKEUP", " dB", 1 },
+        { "compMix", "MIX", " %", 0 },
+        { "compHpf", "SC HPF", " Hz", 0 },
     };
-
     for (size_t i = 0; i < knobs.size(); ++i)
     {
-        knobs[i] = std::make_unique<KnobComponent> (p.apvts, defs[i].id, defs[i].title,
-                                                    defs[i].suffix, defs[i].decimals);
+        knobs[i] = std::make_unique<KnobComponent> (p.apvts, knobDefs[i].id, knobDefs[i].title,
+                                                    knobDefs[i].suffix, knobDefs[i].decimals);
         addAndMakeVisible (*knobs[i]);
     }
 
-    setSize (1100, 680);
+    static const Def faderDefs[3] = {
+        { "direct", "DIRECT", " %", 0 },
+        { "mix", "MIX", " %", 0 },
+        { "outGain", "OUT", " dB", 1 },
+    };
+    for (size_t i = 0; i < faders.size(); ++i)
+    {
+        faders[i] = std::make_unique<FaderComponent> (p.apvts, faderDefs[i].id, faderDefs[i].title,
+                                                      faderDefs[i].suffix, faderDefs[i].decimals);
+        addAndMakeVisible (*faders[i]);
+    }
+    addAndMakeVisible (outMeter);
+
+    setSize (1240, 790);
     modeAttachment.sendInitialUpdate();
+    compWasOn = compOnButton.getToggleState();
+    updateCompEnabled();
     startTimerHz (30);
 }
 
@@ -644,12 +544,34 @@ void DrumRoomAudioProcessorEditor::updateModeButtons (int mode)
     repaint();
 }
 
+void DrumRoomAudioProcessorEditor::updateCompEnabled()
+{
+    const bool on = compOnButton.getToggleState();
+    const float a = on ? 1.0f : 0.4f;
+    for (size_t i = 11; i < 15; ++i)
+        knobs[i]->setAlpha (a);
+    for (auto* c : std::initializer_list<juce::Component*> { &ratioBox, &attackBox, &releaseBox, &ratioLabel,
+                                                              &attackLabel, &releaseLabel, &grMeter, &compRoomButton })
+        c->setAlpha (a);
+}
+
 void DrumRoomAudioProcessorEditor::timerCallback()
 {
     const float w = proc.wetLevel.load();
     liveLevel = std::max (w, liveLevel * 0.9f);
     reflView.setLive (std::min (1.0f, liveLevel * 2.5f));
-    roomView.repaint();
+    room3d.repaint();
+
+    grShown = std::max (proc.grDb.load(), grShown * 0.9f);
+    grMeter.setValue (grShown);
+    outShown = std::max (proc.outLevel.load(), outShown * 0.92f);
+    outMeter.setValue (outShown);
+
+    if (compOnButton.getToggleState() != compWasOn)
+    {
+        compWasOn = compOnButton.getToggleState();
+        updateCompEnabled();
+    }
 }
 
 void DrumRoomAudioProcessorEditor::paint (juce::Graphics& g)
@@ -661,62 +583,119 @@ void DrumRoomAudioProcessorEditor::paint (juce::Graphics& g)
     g.setColour (juce::Colours::white);
     g.setFont (24.0f);
     g.drawText ("DRUMROOM", juce::Rectangle<int> (24, 14, 150, 34), juce::Justification::centredLeft, false);
-
     g.setColour (theme::textDim);
     g.setFont (12.0f);
-    g.drawText ("drum room reverb", juce::Rectangle<int> (176, 22, 150, 20),
+    g.drawText ("drum room reverb + bus compressor", juce::Rectangle<int> (24, 40, 250, 16),
                 juce::Justification::centredLeft, false);
 
-    struct Group
-    {
-        const char* name;
-        size_t first, last;
-    };
-    static const Group groups[] = { { "ROOM", 0, 3 }, { "TAIL", 4, 6 }, { "FILTER", 7, 8 },
-                                    { "DYNAMICS", 9, 10 }, { "OUTPUT", 11, 12 } };
-    g.setFont (11.0f);
-    for (const auto& grp : groups)
-    {
-        const int x0 = knobs[grp.first]->getX() + 8;
-        const int x1 = knobs[grp.last]->getRight() - 8;
-        g.setColour (theme::textDim);
-        g.drawText (grp.name, x0, captionY, x1 - x0, 14, juce::Justification::centred, false);
+    auto drawPanel = [&] (juce::Rectangle<int> r, const char* title) {
+        g.setColour (theme::card);
+        g.fillRoundedRectangle (r.toFloat(), 10.0f);
         g.setColour (theme::panelEdge);
-        g.drawLine ((float) x0, (float) captionY + 17.0f, (float) x1, (float) captionY + 17.0f, 1.0f);
-    }
+        g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 10.0f, 1.0f);
+        g.setColour (theme::textDim);
+        g.setFont (11.0f);
+        g.drawText (title, r.getX() + 14, r.getY() + 8, r.getWidth() - 28, 14,
+                    juce::Justification::centredLeft, false);
+    };
+    drawPanel (panelRoom, "ROOM & MICROPHONES");
+    drawPanel (panelReverb, "REVERB");
+    drawPanel (panelComp, "BUS COMPRESSOR");
+    drawPanel (panelLevels, "LEVELS");
 }
 
 void DrumRoomAudioProcessorEditor::resized()
 {
     auto area = getLocalBounds();
 
-    auto header = area.removeFromTop (64).reduced (24, 14);
+    auto header = area.removeFromTop (60).reduced (24, 12);
     auto btnArea = header.removeFromRight (3 * 90);
     for (size_t i = 0; i < 3; ++i)
         modeButtons[i].setBounds (btnArea.removeFromLeft (90).reduced (4, 0));
-    header.removeFromLeft (316);
+    header.removeFromLeft (276);
     presetBox.setBounds (header.removeFromLeft (230));
 
-    auto content = area.reduced (24, 0);
-    auto main = content.removeFromTop (330);
-    roomView.setBounds (main.removeFromLeft (520));
-    main.removeFromLeft (14);
-    reflView.setBounds (main);
+    auto content = area.reduced (24, 4);
+    auto row1 = content.removeFromTop (410);
+    room3d.setBounds (row1.removeFromLeft (700));
+    row1.removeFromLeft (12);
+    reflView.setBounds (row1);
 
-    content.removeFromTop (8);
-    auto bar = content.removeFromTop (30);
-    patLabelA.setBounds (bar.removeFromLeft (56));
-    patBoxA.setBounds (bar.removeFromLeft (150));
-    bar.removeFromLeft (24);
-    patLabelB.setBounds (bar.removeFromLeft (56));
-    patBoxB.setBounds (bar.removeFromLeft (150));
+    content.removeFromTop (12);
+    auto row2 = content.removeFromTop (290);
+    panelRoom = row2.removeFromLeft (280);
+    row2.removeFromLeft (12);
+    panelReverb = row2.removeFromLeft (360);
+    row2.removeFromLeft (12);
+    panelComp = row2.removeFromLeft (290);
+    row2.removeFromLeft (12);
+    panelLevels = row2;
 
-    content.removeFromTop (6);
-    captionY = content.getY() + 4;
-    content.removeFromTop (26);
+    // room panel: 2x2 knobs, two microphone pattern selectors
+    {
+        auto r = panelRoom.reduced (10, 8);
+        r.removeFromTop (22);
+        auto k1 = r.removeFromTop (94);
+        knobs[0]->setBounds (k1.removeFromLeft (130));
+        knobs[1]->setBounds (k1);
+        auto k2 = r.removeFromTop (94);
+        knobs[2]->setBounds (k2.removeFromLeft (130));
+        knobs[3]->setBounds (k2);
+        r.removeFromTop (4);
+        auto rowA = r.removeFromTop (28);
+        patLabelA.setBounds (rowA.removeFromLeft (52));
+        patBoxA.setBounds (rowA);
+        auto rowB = r.removeFromTop (28);
+        patLabelB.setBounds (rowB.removeFromLeft (52));
+        patBoxB.setBounds (rowB);
+    }
 
-    auto row = content.removeFromTop (190);
-    const int kw = row.getWidth() / (int) knobs.size();
-    for (auto& k : knobs)
-        k->setBounds (row.removeFromLeft (kw));
+    // reverb panel: 4 + 3 knobs
+    {
+        auto r = panelReverb.reduced (10, 8);
+        r.removeFromTop (22);
+        const int rowH = r.getHeight() / 2;
+        auto k1 = r.removeFromTop (rowH);
+        const int kw = k1.getWidth() / 4;
+        for (size_t i = 4; i < 8; ++i)
+            knobs[i]->setBounds (k1.removeFromLeft (kw));
+        for (size_t i = 8; i < 11; ++i)
+            knobs[i]->setBounds (r.removeFromLeft (kw));
+    }
+
+    // bus compressor panel
+    {
+        auto r = panelComp.reduced (10, 8);
+        auto title = r.removeFromTop (22);
+        compOnButton.setBounds (title.removeFromRight (44));
+        title.removeFromRight (6);
+        compRoomButton.setBounds (title.removeFromRight (70));
+        r.removeFromTop (6);
+        grMeter.setBounds (r.removeFromTop (22));
+        r.removeFromTop (6);
+        auto kr = r.removeFromTop (126);
+        const int kw = kr.getWidth() / 4;
+        for (size_t i = 11; i < 15; ++i)
+            knobs[i]->setBounds (kr.removeFromLeft (kw));
+        r.removeFromTop (8);
+        auto lab = r.removeFromTop (16);
+        auto cmb = r.removeFromTop (28);
+        const int cw = lab.getWidth() / 3;
+        ratioLabel.setBounds (lab.removeFromLeft (cw));
+        attackLabel.setBounds (lab.removeFromLeft (cw));
+        releaseLabel.setBounds (lab);
+        ratioBox.setBounds (cmb.removeFromLeft (cw).reduced (2, 0));
+        attackBox.setBounds (cmb.removeFromLeft (cw).reduced (2, 0));
+        releaseBox.setBounds (cmb.reduced (2, 0));
+    }
+
+    // levels panel: three faders and an output meter
+    {
+        auto r = panelLevels.reduced (10, 8);
+        r.removeFromTop (22);
+        for (auto& f : faders)
+            f->setBounds (r.removeFromLeft (58));
+        r.removeFromLeft (6);
+        outMeter.setBounds (r.removeFromLeft (20).withTrimmedTop (22).withTrimmedBottom (24));
+    }
 }
