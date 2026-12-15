@@ -37,8 +37,13 @@ target_sources(DrumRoom PRIVATE
     Source/PluginProcessor.h
     Source/PluginEditor.cpp
     Source/PluginEditor.h
+    Source/Room3DView.cpp
+    Source/Room3DView.h
+    Source/Theme.h
     Source/DSP/DrumReverb.h
-    Source/DSP/RoomModel.h)
+    Source/DSP/RoomModel.h
+    Source/DSP/BusCompressor.h
+    Source/DSP/Scene3D.h)
 
 target_compile_definitions(DrumRoom PUBLIC
     JUCE_WEB_BROWSER=0

@@ -1,8 +1,17 @@
 # DrumRoom
 
-Reverb pro bicí s modelem místnosti a dvěma mikrofony. Formáty: VST3 + AU (universal, Apple Silicon i Intel).
+Reverb pro bicí s 3D modelem místnosti, dvěma mikrofony a sběrnicovým kompresorem. Formáty: VST3 + AU (universal, Apple Silicon i Intel).
 
 ## Co umí
+
+- **3D pohled:** perspektivní místnost (dřevěná podlaha, stěny s absorbčními panely, jejichž počet odpovídá ABSORB),
+  bicí (basák, malý a závěsné tomy, floor tom, hi-hat, crash, ride, stolička) a mikrofony na stativech.
+  Přetahuj bicí a mikrofony po podlaze, kroužkem před mikrofonem ho natáčíš, tažením pozadí otáčíš kamerou, kolečkem zoomuješ.
+  V prostoru jsou vidět i paprsky přímého zvuku a prvních odrazů od všech šesti ploch a prostorové tvary charakteristik mikrofonů.
+- **Bus compressor** (klasika pro bicí): THRESH, RATIO 1.5/2/4/10:1, ATTACK 0.1-30 ms, RELEASE 0.1/0.3/0.6/1.2 s a Auto,
+  MAKEUP, MIX (paralelní komprese), SC HPF (sidechain filtr), měřič GR. Zpracovává přímý signál bicích.
+  Místnost normálně slyší nekomprimovaný kit, tlačítko TO ROOM pošle do místnosti i komprimovaný signál.
+- **Faderi:** DIRECT, MIX a OUT s výstupním měřičem. Ostatní jsou knoby.
 
 - **Místnost:** rozměry (šířka, hloubka, výška) a pohltivost stěn. Z nich se počítá doba dozvuku (Sabine + útlum vzduchu)
   i hlasitost difuzního pole. Rychlý výběr přes presety (obývák, studio, kabinka, koupelna, garáž, hala, katedrála...).
