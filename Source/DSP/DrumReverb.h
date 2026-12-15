@@ -5,6 +5,7 @@
 #include <cmath>
 #include <vector>
 
+#include "BusCompressor.h"
 #include "RoomModel.h"
 
 namespace dr
@@ -66,6 +67,9 @@ public:
         float gateMs = 250.0f;     // gate hold (Gated mode)
         float direct = 0.0f;       // 0..100 %, direct sound picked up by the mics
         float mix = 25.0f;         // 0..100 %
+        float outGainDb = 0.0f;    // output level
+        bool compToRoom = false;   // feed the compressed signal to the room (default: room hears the raw kit)
+        BusCompressor::Params comp;
         RoomParams room;
     };
 
@@ -88,6 +92,7 @@ public:
         mixSmooth = c (0.02);
         fadeInc = (float) (1.0 / (0.04 * sr));
 
+        comp.prepare (sampleRate);
         reset();
         roomValid = false;
         setParams (params);
@@ -95,6 +100,7 @@ public:
         fade = 1.0f;
         dryG = dryT;
         wetG = wetT;
+        outG = outT;
     }
 
     void reset()
@@ -108,6 +114,9 @@ public:
         gateCounter = 0;
         gateGain = 0.0f;
         wetPeak = 0.0f;
+        outPeak = 0.0f;
+        grMax = 0.0f;
+        comp.reset();
     }
 
     void setParams (const Params& p)
@@ -156,6 +165,10 @@ public:
         duckAmt = std::clamp (p.duck * 0.01f, 0.0f, 1.0f);
         directAmt = std::clamp (p.direct * 0.01f, 0.0f, 1.0f);
 
+        comp.setParams (p.comp);
+        compToRoom = p.compToRoom;
+        outT = std::pow (10.0f, std::clamp (p.outGainDb, -60.0f, 24.0f) / 20.0f);
+
         const float mm = std::clamp (p.mix * 0.01f, 0.0f, 1.0f);
         dryT = std::cos (mm * 1.5707963f);
         wetT = std::sin (mm * 1.5707963f);
@@ -164,13 +177,21 @@ public:
     void process (float* L, float* R, int n)
     {
         float peak = 0.0f;
+        float oPeak = 0.0f;
+        float gMax = 0.0f;
         constexpr float invSqrt8 = 0.35355339f;
 
         for (int i = 0; i < n; ++i)
         {
             const float dryL = L[i];
             const float dryR = R[i];
-            const float in = 0.5f * (dryL + dryR);
+
+            // --- bus compressor on the direct (dry) path ---
+            float cL = dryL, cR = dryR;
+            comp.process (cL, cR);
+            gMax = std::max (gMax, comp.getGrDb());
+
+            const float in = compToRoom ? 0.5f * (cL + cR) : 0.5f * (dryL + dryR);
 
             // --- transient detection (drives duck and gate) ---
             const float a = std::abs (in);
@@ -251,16 +272,24 @@ public:
             dryG += mixSmooth * (dryT - dryG);
             wetG += mixSmooth * (wetT - wetG);
 
-            L[i] = dryL * dryG + wl * wetG;
-            R[i] = dryR * dryG + wr * wetG;
+            outG += mixSmooth * (outT - outG);
+
+            L[i] = (cL * dryG + wl * wetG) * outG;
+            R[i] = (cR * dryG + wr * wetG) * outG;
+
+            oPeak = std::max (oPeak, std::max (std::abs (L[i]), std::abs (R[i])));
 
             peak = std::max (peak, std::max (std::abs (wl), std::abs (wr)));
         }
 
         wetPeak = peak;
+        outPeak = oPeak;
+        grMax = gMax;
     }
 
     float getWetPeak() const { return wetPeak; }
+    float getOutPeak() const { return outPeak; }
+    float getGainReductionDb() const { return grMax; }
     float getDecaySeconds() const { return decayT; }
     const RoomResult& getRoomResult() const { return result; }
 
@@ -367,7 +396,10 @@ private:
     float duckAmt = 0.0f, directAmt = 0.0f;
 
     float dryG = 1.0f, wetG = 0.0f, dryT = 1.0f, wetT = 0.0f, mixSmooth = 0.001f;
-    float wetPeak = 0.0f;
+    float outG = 1.0f, outT = 1.0f;
+    float wetPeak = 0.0f, outPeak = 0.0f, grMax = 0.0f;
+    BusCompressor comp;
+    bool compToRoom = false;
 };
 
 } // namespace dr
